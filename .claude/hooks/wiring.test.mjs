@@ -228,3 +228,45 @@ test("時間の上位の台本が、Playwright の JSON からファイル別 �
   assert.match(out, /走行の時間が2時間を超えたか: \*\*はい/);
   assert.match(out, /時間切れの本[\s\S]*heavy\.spec\.ts:3 C1: 重い/);
 });
+
+// 本物のプロジェクトのテストを軽くする回で分かったこと（v2.11.0 の追加）:
+// 上限の字 ・ 字で決まる条件の先の数え ・ 生成物の入力の先行 ・ 全件の 3D の描き手。
+test("上限の字と、字で決まる条件の先の数えが、評価係と計画係に配線されている", () => {
+  const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8");
+  const evaluator = read(".claude/agents/evaluator.md");
+  assert.match(evaluator, /\*\*上限の字も外側の上限まで\*\*/, "evaluator.md に上限の字の決まりが無い");
+  assert.match(evaluator, /延ばした後の最大で読む/, "evaluator.md が延ばす式の読み方を書いていない");
+  assert.match(evaluator, /上限の字だけを外側の上限以下へ/, "evaluator.md が見つけたときの付け替えを書いていない");
+  assert.match(evaluator, /上限を戻して通さない/, "evaluator.md が付け替えの後の赤の扱いを書いていない");
+  const planner = read(".claude/agents/planner.md");
+  assert.match(planner, /^## 先に数えたこと/m, "planner.md の契約の雛形に「先に数えたこと」が無い");
+  assert.match(planner, /着手の木の字だけで決まる条件は、契約を書くときに先に数える/, "planner.md に先の数えの決まりが無い");
+  assert.match(planner, /2つの数え方/, "planner.md が2つの数え方を求めていない");
+  assert.match(planner, /当たりが 0 なら 0 と書く/, "planner.md が 0 の書き方を決めていない");
+});
+
+test("生成物の入力を回の途中で変えたときの型が、土台と各役に配線されている", () => {
+  const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8");
+  const core = read("CLAUDE.md");
+  assert.match(core, /^### 生成物の入力を回の途中で変えたとき/m, "CLAUDE.md に生成物の入力の節が無い");
+  assert.match(core, /どの回の Generator が生成物を書き直すか/, "CLAUDE.md が先に status.md へ書かせていない");
+  assert.match(core, /\*\*赤（記録）\*\*/, "CLAUDE.md が製品を触らない回の記録の赤を書いていない");
+  assert.match(core, /全件をやり直さない/, "CLAUDE.md が全件のやり直しを止めていない");
+  assert.match(read(".claude/commands/sprint.md"), /生成物の入力を回の途中で変えたとき/, "sprint.md がオーケストレーターの手順に入れていない");
+  assert.match(read(".claude/agents/evaluator.md"), /赤（記録）/, "evaluator.md が記録の赤の読み方を持っていない");
+  assert.match(read(".claude/agents/planner.md"), /赤（記録 ・ 合否に数えない）/, "planner.md の R 表に記録の赤の書き方が無い");
+});
+
+test("付録 expo-react-native が全件の 3D を GPU で描き、描き手を確かめる", () => {
+  const rn = readFileSync(path.join(ROOT, "adapters", "expo-react-native", "README.md"), "utf8");
+  assert.match(rn, /^### 全件の 3D は GPU で描く（全件の設定だけ）/m, "付録に GPU の節が無い");
+  assert.match(rn, /playwright\.full\.config\.ts/, "付録に全件だけの設定が無い");
+  assert.match(rn, /根の `playwright\.config\.ts`（各役の狙い撃ちの既定）は変えない/, "付録が狙い撃ちの設定を変えないと書いていない");
+  assert.match(rn, /UNMASKED_RENDERER_WEBGL/, "付録が描き手の名を読んでいない");
+  assert.match(rn, /狙い撃ちと全件で描き手が違う/, "付録が描き手の違いの注意を書いていない");
+  assert.match(rn, /mkdir -p で明に作る/, "付録が一時のフォルダを明に作っていない");
+  // 全件の設定の起こし方の表と、確かめの台本の表は同じ字でなければならない
+  const tables = [...rn.matchAll(/gpu: \[([^\]]+)\]/g)].map((m) => m[1].replace(/\s/g, ""));
+  assert.ok(tables.length >= 2, "GPU の起こし方の表が2つ（設定と確かめ）そろっていない");
+  assert.ok(tables.every((t) => t === tables[0]), `設定と確かめで GPU の起こし方が違う: ${tables.join(" ／ ")}`);
+});
