@@ -159,3 +159,72 @@ test("土台の本文の技術名は「例」か付録を指す行にだけあ�
     });
   }
 });
+
+// 全件の並走と軽さ（v2.11.0）: 合格の前の全件を別の作業フォルダで回して次の回と並走させ、テストを数で軽く保つ。
+test("全件は別の作業フォルダで回し、次の回の評価だけを待たせる決まりが配線されている", () => {
+  const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8");
+  const core = read("CLAUDE.md");
+  assert.match(core, /^### 全件は別の作業フォルダで回し、次の回と並走する/m, "CLAUDE.md に並走の節が無い");
+  assert.match(core, /^### 測っている作業フォルダの中では誰もコミットしない/m, "CLAUDE.md の「誰もコミットしない」が作業フォルダの中に絞られていない");
+  assert.match(core, /git worktree add --detach/, "CLAUDE.md が測る木を固定した作業フォルダの作り方を書いていない");
+  assert.match(core, /合格するまで次の回の評価に入らない（計画と実装は先行してよい）/, "CLAUDE.md の「ルール」が書き換わっていない");
+  assert.ok(!core.includes("Evaluator が合格を出すまで次のスプリントに進んではならない"), "古いルールが残っている");
+  const sprint = read(".claude/commands/sprint.md");
+  for (const phase of ["Phase C1: 合格の前の全件", "Phase C2: 判定", "全件の回し方"]) {
+    assert.ok(sprint.includes(phase), `sprint.md に「${phase}」が無い`);
+  }
+  assert.match(sprint, /^\| 全件待ち \|/m, "sprint.md の現在地の表に「全件待ち」が無い");
+  assert.match(read("docs/sprints/status.md"), /全件待ち/, "status.md の雛形のフェーズの値に「全件待ち」が無い");
+  const evaluator = read(".claude/agents/evaluator.md");
+  assert.match(evaluator, /あなたは全件を自分で回さない/, "evaluator.md が全件を自分で回している");
+  assert.match(evaluator, /判定: 全件待ち/, "evaluator.md に「全件待ち」の書き方が無い");
+  const rn = read("adapters/expo-react-native/README.md");
+  assert.match(rn, /^### 全件を別の作業フォルダで回す/m, "付録 expo-react-native に全件の作業フォルダの節が無い");
+  assert.match(rn, /npm ci/, "付録が部品を本当に入れていない");
+  assert.match(rn, /reuseExistingServer/, "付録が開発サーバーの再利用を切っていない");
+  assert.match(rn, /TMPDIR/, "付録が一時ファイルとキャッシュを分けていない");
+  assert.match(rn, /git worktree remove/, "付録が作業フォルダを片付けていない");
+});
+
+test("テストを数で軽く保つ決まりと、その道具がそろっている", () => {
+  const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8");
+  for (const rel of ["CLAUDE.md", ".claude/agents/evaluator.md", "docs/pace-one-week.md"]) {
+    const content = read(rel);
+    assert.match(content, /60秒/, `${rel} に1本の時間の目安（60秒）が無い`);
+    assert.match(content, /1本ずつの組/, `${rel} に「1本ずつの組」が無い`);
+  }
+  assert.match(read("CLAUDE.md"), /2時間を超えたら「テストを軽くする回」を立てる/, "CLAUDE.md に全件の時間の上限が無い");
+  assert.match(read(".claude/agents/evaluator.md"), /上位10/, "evaluator.md が時間の上位10を評価の文書に書かせていない");
+  const solo = JSON.parse(read("adapters/expo-react-native/scripts/e2e-solo.example.json"));
+  assert.ok(Array.isArray(solo.files) && solo.files.every((f) => f.file && f.reason), "名簿の型に file と reason が無い");
+});
+
+test("時間の上位の台本が、Playwright の JSON からファイル別 ・ 本別の上位と時間切れを出す", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const spec = (file, title, line, ms, status = "passed") => ({
+    title, file, line, tests: [{ projectName: "parallel", status: status === "timedOut" ? "unexpected" : "expected", results: [{ duration: ms, status }] }],
+  });
+  const report = {
+    stats: { duration: 3 * 3600 * 1000 },
+    suites: [
+      { title: "heavy.spec.ts", file: "heavy.spec.ts", specs: [spec("heavy.spec.ts", "C1: 重い", 3, 300000, "timedOut")],
+        suites: [{ title: "まとまり", file: "heavy.spec.ts", specs: [spec("heavy.spec.ts", "C2: 中くらい", 9, 90000)] }] },
+      { title: "light.spec.ts", file: "light.spec.ts", specs: [spec("light.spec.ts", "C1: 軽い", 2, 1000)] },
+    ],
+  };
+  const dir = mkdtempSync(path.join(tmpdir(), "e2e-timing-"));
+  const file = path.join(dir, "parallel.json");
+  writeFileSync(file, JSON.stringify(report));
+  const script = path.join(ROOT, "adapters", "expo-react-native", "scripts", "e2e-timing.mjs");
+  const res = spawnSync(process.execPath, [script, file, "--top", "10"], { encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  const out = res.stdout;
+  assert.match(out, /本数: 3/);
+  assert.match(out, /60秒を超えた本: 2 ／ 時間切れの本: 1/);
+  assert.match(out, /\| 1 \| heavy\.spec\.ts \| 2 \|/, "ファイル別の1位が重いファイルでない");
+  assert.match(out, /heavy\.spec\.ts:9 まとまり › C2: 中くらい/, "describe の題名が本の題名に入っていない");
+  assert.match(out, /走行の時間が2時間を超えたか: \*\*はい/);
+  assert.match(out, /時間切れの本[\s\S]*heavy\.spec\.ts:3 C1: 重い/);
+});

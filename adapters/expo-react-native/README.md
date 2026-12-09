@@ -9,6 +9,8 @@ Expo / React Native で作り、EAS でビルドして TestFlight ・ App Store 
 |---|---|
 | [`design-tokens.ts`](design-tokens.ts) | RN 用のトークンの正本（プロジェクトの `docs/design-tokens.ts` に写す） |
 | [`scripts/release-build.mjs`](scripts/release-build.mjs) | ビルド番号を引数に取る、1本だけのビルドの台本 |
+| [`scripts/e2e-timing.mjs`](scripts/e2e-timing.mjs) | 全件の結果（Playwright の JSON）から、ファイル別 ・ 本別の時間の上位を出す台本（2 の「1本ずつの組と時間の上位」）。Web の付録でもそのまま使える |
+| [`scripts/e2e-solo.example.json`](scripts/e2e-solo.example.json) | 1本ずつの組の名簿の型（プロジェクトの `e2e/solo.json` に写す） |
 
 ## 1. 見分け方
 
@@ -37,6 +39,100 @@ react-native-web が DOM を出すので、Playwright がそのまま使える�
 - `playwright.config.ts` の `webServer.command` に `npx expo start --web`、`timeout` は 120000 以上（Metro の初回起動が遅い）
 - **束（`expo export -p web` の出力）を作り直さない走行コマンドがあるなら、製品のコードが動いた後のフル回帰の前に束を作り直し、
   走行の頭に束の名（`entry-<hash>.js`）を記録する**。記録が無いと、その走行が古い束で走ったか言えなくなる（実運用で2回の走行がそうなった）
+
+### 全件を別の作業フォルダで回す
+
+土台の `CLAUDE.md` の「全件は別の作業フォルダで回し、次の回と並走する」を、ここではこう満たす。**回すのはオーケストレーターだけ。**
+そのあいだ、元の作業フォルダでは次の回の計画と実装が進む（E2E は同時に1本だけなので、次の回の実装係は全件が終わるまで E2E を回さない）。
+
+**なぜ**: 2026-12-09 の合格の前の全件は 4時間13分（単体 21分 ・ 3つ並べた E2E 526本 3時間 ・ 1本ずつの取り直し 48分）かかり、
+そのあいだ元の作業フォルダの仕事がすべて止まっていた。
+
+**作る**（bash の例。`<scratchpad>` は作業フォルダを片付けても残る場所）:
+
+```bash
+TREE=$(git rev-parse HEAD)                  # 測る木（評価係の付け替えをコミットした後の木）
+WT=../app-full-${TREE:0:7}                  # 測りの作業フォルダ（元の作業フォルダの外）
+OUT=<scratchpad>/full-${TREE:0:7}           # 結果の書き出し先
+git worktree add --detach "$WT" "$TREE"     # 枝を付けない
+(cd "$WT" && npm ci)                        # 部品は本当に入れる（ジャンクションで借りない ・ 約2分）
+```
+
+**走らせる**（上限を付けた1本の background。ポート ・ 一時ファイル ・ Metro のキャッシュを元の作業フォルダと分ける）:
+
+```bash
+cd "$WT" && mkdir -p .tmp-e2e "$OUT" && \
+E2E_PORT=8091 TMPDIR="$PWD/.tmp-e2e" TEMP="$PWD/.tmp-e2e" TMP="$PWD/.tmp-e2e" OUT="$OUT" \
+timeout 21600 sh -c '
+  npm test > "$OUT/unit.log" 2>&1
+  PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/parallel.json" npx playwright test --project=parallel --workers=3 --reporter=line,json > "$OUT/parallel.log" 2>&1
+  PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/solo.json" npx playwright test --project=solo --workers=1 --reporter=line,json > "$OUT/solo.log" 2>&1
+'
+```
+
+- 走り出して数分のうちに、`parallel.log` の最初の数本が通っているかを見る（全部が同じ時間切れなら、部品か画面の入口を疑って止める）
+- 1本ずつの組の名簿が空なら、最後の行は回さない（本が無いと Playwright は失敗で終わる）
+- Windows の PowerShell には上限を付ける `timeout` が無い（同じ名の `timeout.exe` は待つだけの道具）。background の走行は bash から投げる
+
+**終わったら**:
+
+```bash
+git -C "$WT" rev-parse HEAD                       # 頭の TREE と同じか（違えば結果を使わない）
+git -C "$WT" status --short --untracked-files=no  # 空か（追跡中のファイルが変わっていれば結果を使わない）
+node scripts/e2e-timing.mjs "$OUT/parallel.json" "$OUT/solo.json" --top 10
+git worktree remove --force "$WT" && git worktree prune
+```
+
+- `--force` が要るのは、作業フォルダに部品（`node_modules`）と `.tmp-e2e` が残っているから。**部品を本当に入れているので、`--force` で消してよい**。
+  ジャンクションで借りていると、`--force` が本体の部品まで消しうる（6 のビルドの片付けの順を参照）
+
+**`playwright.config.ts` の形**（ポートを環境変数で分け、測りの作業フォルダでは開発サーバーを再利用しない ・ 名簿で組を分ける）:
+
+```ts
+import fs from "node:fs";
+import { defineConfig } from "@playwright/test";
+
+const port = Number(process.env.E2E_PORT ?? 8081);
+const solo = JSON.parse(fs.readFileSync(new URL("./e2e/solo.json", import.meta.url), "utf8"));
+const soloFiles: string[] = solo.files.map((f: { file: string }) => `**/${f.file}`);
+
+export default defineConfig({
+  testDir: "e2e",
+  timeout: 60_000, // 1本は60秒まで。育ったスイートは今の値で始め、テストを軽くする回で下げる
+  use: { baseURL: `http://localhost:${port}` },
+  webServer: {
+    command: `npx expo start --web --port ${port}`,
+    url: `http://localhost:${port}`,
+    timeout: 180_000,
+    reuseExistingServer: !process.env.E2E_PORT, // 測りの作業フォルダ（E2E_PORT あり）では再利用しない
+  },
+  projects: [
+    { name: "parallel", testIgnore: soloFiles },
+    { name: "solo", testMatch: soloFiles },
+  ],
+});
+```
+
+**罠**:
+
+| 罠 | 起きること ・ どうする |
+|---|---|
+| 部品（`node_modules`）を本体へのジャンクションで借りる | **実害**: 2026-11-12 の全件で、expo-router が自分の画面のフォルダを見つけられず、全頁が Expo の初期画面（「Welcome to Expo」）になり、E2E 74本のほぼ全部が時間切れで落ちた（約1時間の無駄）。単体の確かめはジャンクションでも通るので気づきにくい。**`npm ci` で本当に入れる**。6 のビルドの台本のジャンクションは、EAS が部品を入れ直すので別の話 |
+| ポートを分けない ・ 開発サーバーを再利用する | 元の作業フォルダの開発サーバー（同じポート）に当たり、**測る木ではなく元の作業フォルダを測る**。測りの作業フォルダでは `E2E_PORT` を別の番号にし、`reuseExistingServer` を切る |
+| 一時ファイル ・ Metro のキャッシュを分けない | Metro は変換の結果を OS の一時フォルダに置く。元の作業フォルダの Metro と同じ所を読み書きし、片方の `--clear` がもう片方のキャッシュを消す ・ どの変換で測ったか言えなくなる。`TMPDIR` ・ `TEMP` ・ `TMP` を作業フォルダの中に向ける（`.expo/` は作業フォルダごとに分かれる） |
+| 片付け忘れ | 作業フォルダごとに部品（数百 MB〜数 GB）が残り、ディスクを食う。`git worktree list` に残り続け、次の走行の作業フォルダの名とぶつかる。終わったら毎回 `git worktree remove` ・ `git worktree prune` |
+| 測りの作業フォルダの中でコミットする | その走行がどの木を測ったか言えなくなる。中では誰もコミットしない（`--detach` で枝を付けない） |
+
+### 1本ずつの組と時間の上位
+
+土台の「テストを重くしすぎない」の数の決まりを、ここではこう満たす。
+
+- **名簿**: [`scripts/e2e-solo.example.json`](scripts/e2e-solo.example.json) をプロジェクトの `e2e/solo.json` に写す。
+  並べると時間切れになる本（ファイル）を、重いと分かった時点で評価係が足す（`reason` ・ `since` ・ `seconds`）。
+  全件は「並べる組」（`--project=parallel --workers=3`）の後に「1本ずつの組」（`--project=solo --workers=1`）を回す
+- **時間の上位**: 全件の後に `node scripts/e2e-timing.mjs <結果の JSON…> --top 10` を回し、出力を評価の文書に写す。
+  60秒を超えた本 ・ 時間切れの本 ・ 走行が2時間を超えたかも出る。時間切れの本は名簿に入れる候補
+- 60秒を超える本は、契約が名指したときだけ `test.setTimeout()` で延ばし、`// 重い: <契約ID と理由>` を付ける
 
 ## 3. 手動検証に回すもの
 
@@ -210,6 +306,9 @@ node scripts/release-build.mjs --build 27 --tree <合格のコミット> [--subm
 | 本体のフォルダから `eas build` | ローカルのデータ 2.3GB がアーカイブに入った（6） |
 | サーバーから入口を消す配備 | 端末に入っていたビルドの画面が落ちる見込みになった（[`convex`](../convex/README.md) の 3） |
 | 束を作り直さない走行 | どの束で測ったか言えなくなった（2） |
+| 全件の作業フォルダの部品をジャンクションで借りる | 全頁が Expo の初期画面になり、E2E のほぼ全部が時間切れで落ちた（2 の「全件を別の作業フォルダで回す」） |
+| 全件を元の作業フォルダで回す | 合格の前の全件 4時間13分のあいだ、ほかの仕事がすべて止まった（2 の「全件を別の作業フォルダで回す」） |
+| 並べると時間切れになる本を名簿に入れない | 3つ並べて落ちた9本がどれも5分の時間切れで、1本ずつの取り直しに48分かかった（2 の「1本ずつの組と時間の上位」） |
 | ビルドの台本をコピーして書き換え | 前回のログを今回の結果として表示した（6） |
 | 「1画面に収めて」をそのまま詰めた | 実機で「窮屈」と言われ、往復に2スプリント（土台の Phase A0） |
 
@@ -233,6 +332,19 @@ node scripts/release-build.mjs --build 27 --tree <合格のコミット> [--subm
 | ベースURL | `http://localhost:8081`（起動ログのポートに合わせる） |
 | 実機確認（手動） | `npx expo start` → Expo Go か開発ビルドで QR を読む |
 | 型チェック | `npx tsc --noEmit` |
+
+### `docs/runbook.md` の「テスト」表に足す行
+
+補助ファイルは `scripts/e2e-timing.mjs` をプロジェクトの `scripts/` に、`scripts/e2e-solo.example.json` を `e2e/solo.json` に写す。
+
+| 項目 | 値 |
+|---|---|
+| 全件（合格の前 ・ 別の作業フォルダ） | 2 の「全件を別の作業フォルダで回す」の手順。オーケストレーターだけが回す |
+| 並べる組 | `npx playwright test --project=parallel --workers=3` |
+| 1本ずつの組 | `npx playwright test --project=solo --workers=1`（名簿は `e2e/solo.json`） |
+| 測りの作業フォルダのポート | `E2E_PORT=8091`（元の作業フォルダは 8081） |
+| 時間の上位 | `node scripts/e2e-timing.mjs <結果の JSON…> --top 10`（評価の文書に写す） |
+| 1本の時間の目安 | 60秒まで（`playwright.config.ts` の `timeout`。延ばすのは契約が名指した本だけ） |
 
 ### `docs/runbook.md` の「配布」表
 

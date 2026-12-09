@@ -15,6 +15,9 @@
 - 幅は 375 ／ 768 ／ 1280 px の3つを測る（`docs/rubric.md`）
 - 本番の束（`npm run build` の出力）と開発サーバーで挙動が違うことがある（キャッシュ ・ 最適化 ・ 環境変数）。
   提出の前の総点検では、本番の束を起こしてから E2E を1回回す
+- 全件を別の作業フォルダで回す手順 ・ 1本ずつの組の名簿 ・ 時間の上位の台本は、Expo の付録の 2 と同じ形で使える
+  （[`../expo-react-native/README.md`](../expo-react-native/README.md) の「全件を別の作業フォルダで回す」「1本ずつの組と時間の上位」。
+  `npx expo start --web` を自分の開発サーバーの起動に読み替える。台本は [`../expo-react-native/scripts/e2e-timing.mjs`](../expo-react-native/scripts/e2e-timing.mjs)）
 
 ## 3. 手動検証に回すもの
 
