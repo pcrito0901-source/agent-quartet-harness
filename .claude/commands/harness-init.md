@@ -32,7 +32,8 @@ description: ハーネスの動作に必要なファイルをプロジェクト�
    - サーバー: Convex ／ その他（名前）／ 無し
    - 配布: ストア ／ Web の公開 ／ 社内だけ ／ まだ決めていない
 3. **写す**: 選んだ付録の `README.md` を `docs/adapters/<名前>.md` に写す。補助ファイルは付録の「土台への差し込み」の指示どおりに
-   （例: `expo-react-native` → `docs/design-tokens.ts` と `scripts/release-build.mjs` ／ `convex` → `docs/adapters/convex/list-public-functions.mjs`）。
+   （例: `expo-react-native` → `docs/design-tokens.ts` と `scripts/release-build.mjs` と `scripts/e2e-timing.mjs` と `e2e/solo.json`（`scripts/e2e-solo.example.json` から）／
+   `convex` → `docs/adapters/convex/list-public-functions.mjs`）。
    写した付録の中の相対リンクは、ハーネスの `adapters/` を指す（正本はハーネス側）
 4. **配線する**: プロジェクトの `CLAUDE.md` の末尾の「使う付録」表に、付録の名前 ・ パス ・ 主に読む役を書く。
    `CLAUDE.md` がまだハーネスの内容を持っていなければ、先にハーネスの `CLAUDE.md` を追記する（上書きしない）
